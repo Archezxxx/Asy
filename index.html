@@ -25,6 +25,10 @@ input::-webkit-slider-thumb{appearance:none;width:8px;height:8px;border-radius:5
 input::-moz-range-thumb{width:8px;height:8px;border:0;border-radius:50%;background:#ffe0eb}
 :focus-visible{outline:2px solid #ffbfd9;outline-offset:1px}
 @media(max-height:490px){nav{bottom:5px;transform:translateX(-50%) scale(.84)}}
+#audioButton[aria-pressed="true"]{color:#ffafcc}
+#audioButton[aria-pressed="false"] .waves,#audioButton[aria-pressed="true"] .cross{display:none}
+#audioButton{margin-left:-5px}
+#notice{position:fixed;bottom:calc(88px + env(safe-area-inset-bottom));width:100%;text-align:center;font-size:13px;text-shadow:0 1px 4px #000;pointer-events:none}
 </style>
 </head>
 <body>
@@ -33,7 +37,12 @@ input::-moz-range-thumb{width:8px;height:8px;border:0;border-radius:50%;backgrou
 <button id="toggle" aria-label="Pause"><svg viewBox="0 0 20 20" aria-hidden="true"><path id="pause" d="M5 3h3.4v14H5zm6.6 0H15v14h-3.4z"/><path id="play" d="M5 2l13 8-13 8z"/></svg></button>
 <input type="range" id="timeline" min="0" max="50" step=".01" value="0" aria-label="Animation position">
 <button id="restart" aria-label="Replay from beginning"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 10a8.2 8.2 0 1 1 1 7M4 4v6h6"/></svg></button>
+<button id="audioButton" aria-pressed="false" aria-label="Sound" title="Turn sound on">
+<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 9h4l6-5v16l-6-5H2z"/><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path class="cross" d="m16 9 6 6m0-6-6 6"/><path class="waves" d="M15.5 8a6 6 0 0 1 0 8M18.5 5a10 10 0 0 1 0 14"/></g></svg>
+</button>
 </nav>
+<div id="notice" role="status"></div>
+<audio id="effects" preload="none" src="./asy.mp3"></audio>
 <script>
 'use strict';
 // A 50-second film. Every shot can be sampled directly, including during a seek.
@@ -719,6 +728,43 @@ function draw(t){
     slider.setAttribute('aria-valuetext',second+' seconds of 50')
   }
 }
+// Only request audio after a tap. The film can play independently on a slow connection.
+const track=document.querySelector('#effects'),audioButton=document.querySelector('#audioButton');
+let soundOn=false, requestNumber=0, lastCheck=0, noticeTimer;
+function soundState(value){
+  soundOn=value;
+  audioButton.setAttribute('aria-pressed',String(value));
+  audioButton.title=value?'Mute':'Turn sound on'
+}
+function audioProblem(){
+  if(!soundOn)return;
+  soundState(false);track.pause();
+  const notice=document.querySelector('#notice');
+  notice.textContent='Sound unavailable. Tap the speaker to retry.';
+  clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>notice.textContent='',3500)
+}
+function alignTrack(){
+  if(track.readyState>=1 && Math.abs(track.currentTime-time)>.12)track.currentTime=time
+}
+function syncTrack(){
+  const key=++requestNumber;
+  if(!soundOn||!playing||dragging||document.hidden){
+    track.pause();return
+  }
+  if(track.error)track.load();
+  alignTrack();
+  const start=track.play();
+  if(start)start.catch(()=>{if(key===requestNumber)audioProblem()})
+}
+track.addEventListener('loadedmetadata',()=>{if(soundOn)alignTrack()});
+track.addEventListener('playing',()=>{if(soundOn)alignTrack()});
+track.addEventListener('error',audioProblem);
+audioButton.onclick=()=>{
+  document.querySelector('#notice').textContent='';
+  soundState(!soundOn);
+  if(soundOn&&!playing)setPlaying(true);
+  else syncTrack()
+};
 function schedule(){
   if(playing&&!dragging&&!document.hidden&&!frameId)frameId=requestAnimationFrame(step)
 }
@@ -729,6 +775,9 @@ function step(now){
   if(now-lastPaint>=(weak?31:14)){
     time=min(50,time+min(.1,(now-last)/1000));
     last=lastPaint=now;draw(time);
+    if(soundOn&&now-lastCheck>800&&track.readyState>=2&&!track.seeking){
+      lastCheck=now;alignTrack()
+    }
     if(time===50)setPlaying(false)
   }
   schedule()
@@ -738,25 +787,25 @@ function setPlaying(value){
   if(playing&&time>=50){time=0;draw(time)}
   toggle.classList.toggle('paused',!playing);
   toggle.setAttribute('aria-label',playing?'Pause':time===50?'Replay':'Play');
-  schedule()
+  syncTrack();schedule()
 }
 function restart(){time=0;draw(time);setPlaying(true)}
 toggle.onclick=()=>setPlaying(!playing);
 document.querySelector('#restart').onclick=restart;
 slider.onpointerdown=e=>{
-  dragging=true;wasPlaying=playing;slider.setPointerCapture(e.pointerId)
+  dragging=true;wasPlaying=playing;syncTrack();slider.setPointerCapture(e.pointerId)
 };
-slider.oninput=()=>{time=+slider.value;draw(time);last=null;if(time===50||!playing)setPlaying(false)};
+slider.oninput=()=>{time=+slider.value;draw(time);last=null;if(time===50||!playing)setPlaying(false);else if(!dragging)syncTrack()};
 slider.onlostpointercapture=()=>{dragging=false;setPlaying(wasPlaying&&time<50)};
 document.addEventListener('keydown',e=>{
   if(e.code==='Space'&&e.target.tagName!=='BUTTON'){e.preventDefault();setPlaying(!playing)}
   if(['ArrowRight','ArrowLeft'].includes(e.code)&&e.target!==slider){
     e.preventDefault();time=max(0,min(50,time+(e.code==='ArrowRight'?3:-3)));draw(time);
-    if(time===50)setPlaying(false)
+    if(time===50)setPlaying(false);else syncTrack()
   }
 });
 document.addEventListener('visibilitychange',()=>{
-  last=null;if(document.hidden){cancelAnimationFrame(frameId);frameId=0}else schedule()
+  last=null;syncTrack();if(document.hidden){cancelAnimationFrame(frameId);frameId=0}else schedule()
 });
 let resizeTimer,initialHeight;
 window.addEventListener('resize',()=>{
