@@ -42,7 +42,7 @@ input::-moz-range-thumb{width:8px;height:8px;border:0;border-radius:50%;backgrou
 </button>
 </nav>
 <div id="notice" role="status"></div>
-<audio id="effects" preload="none" src="./asy.mp3"></audio>
+<audio id="effects" preload="none" src="./asy.mp3?v=2"></audio>
 <script>
 'use strict';
 // A 50-second film. Every shot can be sampled directly, including during a seek.
@@ -730,7 +730,7 @@ function draw(t){
 }
 // Only request audio after a tap. The film can play independently on a slow connection.
 const track=document.querySelector('#effects'),audioButton=document.querySelector('#audioButton');
-let soundOn=false, requestNumber=0, lastCheck=0, noticeTimer;
+let soundOn=false, requestNumber=0, lastAdvance=0, noticeTimer;
 function soundState(value){
   soundOn=value;
   audioButton.setAttribute('aria-pressed',String(value));
@@ -744,10 +744,11 @@ function audioProblem(){
   clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>notice.textContent='',3500)
 }
 function alignTrack(){
-  if(track.readyState>=1 && Math.abs(track.currentTime-time)>.12)track.currentTime=time
+  if(track.readyState>=1 && Math.abs(track.currentTime-time)>.035)track.currentTime=time
 }
 function syncTrack(){
   const key=++requestNumber;
+  lastAdvance=performance.now();
   if(!soundOn||!playing||dragging||document.hidden){
     track.pause();return
   }
@@ -757,7 +758,7 @@ function syncTrack(){
   if(start)start.catch(()=>{if(key===requestNumber)audioProblem()})
 }
 track.addEventListener('loadedmetadata',()=>{if(soundOn)alignTrack()});
-track.addEventListener('playing',()=>{if(soundOn)alignTrack()});
+
 track.addEventListener('error',audioProblem);
 audioButton.onclick=()=>{
   document.querySelector('#notice').textContent='';
@@ -773,11 +774,17 @@ function step(now){
   if(!playing||dragging||document.hidden)return;
   if(last===null)last=now;
   if(now-lastPaint>=(weak?31:14)){
-    time=min(50,time+min(.1,(now-last)/1000));
+    // Use audio as the master clock. A slow frame should never rewind the sound.
+    if(soundOn){
+      if(track.ended)time=50;
+      else if(track.readyState>=2&&!track.seeking){
+        const pos=track.currentTime;
+        if(pos>time)lastAdvance=now;
+        time=min(50,max(time,pos))
+      }
+      if(now-lastAdvance>4500)audioProblem()
+    }else time=min(50,time+min(.1,(now-last)/1000));
     last=lastPaint=now;draw(time);
-    if(soundOn&&now-lastCheck>800&&track.readyState>=2&&!track.seeking){
-      lastCheck=now;alignTrack()
-    }
     if(time===50)setPlaying(false)
   }
   schedule()
@@ -801,7 +808,7 @@ document.addEventListener('keydown',e=>{
   if(e.code==='Space'&&e.target.tagName!=='BUTTON'){e.preventDefault();setPlaying(!playing)}
   if(['ArrowRight','ArrowLeft'].includes(e.code)&&e.target!==slider){
     e.preventDefault();time=max(0,min(50,time+(e.code==='ArrowRight'?3:-3)));draw(time);
-    if(time===50)setPlaying(false);else syncTrack()
+    if(time===50||!playing)setPlaying(false);else syncTrack()
   }
 });
 document.addEventListener('visibilitychange',()=>{
